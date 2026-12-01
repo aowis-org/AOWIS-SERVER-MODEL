@@ -4,11 +4,25 @@
 #include <optional>
 #include <QByteArray>
 #include <QString>
+#include <QUuid>
 #include <aowis/model/hydraulic/network_hydraulic_distribution.h>
 #include <aowis/model/map/map_annotation.h>
 
 namespace aowis::model
 {
+// Canonical UUID order: the 16 RFC 4122 bytes compared as unsigned bytes,
+// most significant first. For UUIDv7 this is creation-time order. Unlike
+// QUuid::operator<, it never depends on the variant field.
+bool canonicalUuidLess(const QUuid &first, const QUuid &second);
+
+// The 17 entity collections of NetworkHydraulicDistribution are sets. The
+// canonical encoding writes each in ascending canonicalUuidLess() order
+// (stable for equal UUIDs, which the validator rejects anyway) and decoding
+// rejects any other order. Two networks with the same entities therefore
+// have identical canonical bytes, whatever order an editor keeps in memory.
+// This sorts the collections of an in-memory network into that order.
+void sortHydraulicDistributionCollections(NetworkHydraulicDistribution &network);
+
 // Stable, schema-versioned, typed encoding of AOWIS-SERVER-MODEL values.
 // All fields are explicitly listed in src/model_codec.cpp; a new Model field
 // requires an intentional codec update, never silent omission.

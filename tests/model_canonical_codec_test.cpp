@@ -46,6 +46,56 @@ int main()
         return EXIT_FAILURE;
     if (!aowis::model::validateHydraulicDistributionNetwork(network).valid())
         return EXIT_FAILURE;
+
+    // Entity collections are sets: canonical bytes never depend on the
+    // in-memory order, decoding yields ascending UUID order, and bytes in any
+    // other order are rejected as noncanonical.
+    {
+        HydraulicNodeJunction low;
+        low.uuid = QUuid(QStringLiteral("{00000000-0000-7000-8000-000000000001}"));
+        HydraulicNodeJunction high;
+        high.uuid = QUuid(QStringLiteral("{ff000000-0000-7000-8000-000000000001}"));
+        NetworkHydraulicDistribution ascending;
+        ascending.uuid = QUuid(QStringLiteral("{00000000-0000-7000-8000-0000000000aa}"));
+        ascending.nodes_junctions = {low, high};
+        NetworkHydraulicDistribution descending = ascending;
+        descending.nodes_junctions = {high, low};
+        const QByteArray canonical =
+            aowis::model::ModelCodec<NetworkHydraulicDistribution>::encode(ascending);
+        if (canonical.isEmpty() ||
+            aowis::model::ModelCodec<NetworkHydraulicDistribution>::encode(descending) != canonical)
+            return EXIT_FAILURE;
+        const std::optional<NetworkHydraulicDistribution> decoded =
+            aowis::model::ModelCodec<NetworkHydraulicDistribution>::decode(canonical);
+        if (!decoded || decoded->nodes_junctions.size() != 2 ||
+            decoded->nodes_junctions.at(0).uuid != low.uuid ||
+            decoded->nodes_junctions.at(1).uuid != high.uuid)
+            return EXIT_FAILURE;
+        NetworkHydraulicDistribution sorted = descending;
+        aowis::model::sortHydraulicDistributionCollections(sorted);
+        if (sorted.nodes_junctions.at(0).uuid != low.uuid)
+            return EXIT_FAILURE;
+        // A typed envelope is magic, format and the QString type name (u32
+        // byte length + UTF-16); the struct bytes follow. Swap the two
+        // junction structs inside the network bytes to get descending order.
+        const qsizetype header = 8 + 4 + 2 * QStringLiteral("HydraulicNodeJunction").size();
+        const QByteArray lowStruct =
+            aowis::model::ModelCodec<HydraulicNodeJunction>::encode(low).mid(header);
+        const QByteArray highStruct =
+            aowis::model::ModelCodec<HydraulicNodeJunction>::encode(high).mid(header);
+        const qsizetype at = canonical.indexOf(lowStruct + highStruct);
+        if (lowStruct.isEmpty() || highStruct.isEmpty() || at < 0)
+            return EXIT_FAILURE;
+        QByteArray swapped = canonical;
+        swapped.replace(at, lowStruct.size() + highStruct.size(), highStruct + lowStruct);
+        if (swapped.size() != canonical.size() ||
+            aowis::model::ModelCodec<NetworkHydraulicDistribution>::decode(swapped))
+            return EXIT_FAILURE;
+        if (!aowis::model::canonicalUuidLess(low.uuid, high.uuid) ||
+            aowis::model::canonicalUuidLess(high.uuid, low.uuid) ||
+            aowis::model::canonicalUuidLess(low.uuid, low.uuid))
+            return EXIT_FAILURE;
+    }
     if (aowis::model::mergeModelFields(junction.uuid, QStringLiteral("not-a-kind"), bytes, bytes, bytes))
         return EXIT_FAILURE;
 

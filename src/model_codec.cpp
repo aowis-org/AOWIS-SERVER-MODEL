@@ -10,10 +10,12 @@
 #include <QSet>
 #include <QDate>
 #include <QStringList>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace aowis::model
 {
@@ -190,6 +192,40 @@ template<typename T> struct IsOptional<std::optional<T>> : std::true_type { usin
 template<typename T> struct IsQList : std::false_type {};
 template<typename T> struct IsQList<QList<T>> : std::true_type { using Value = T; };
 
+// Element types of the 17 NetworkHydraulicDistribution entity collections.
+// A QList of these is a set: written in canonical UUID order, read only in
+// that order (see canonicalUuidLess in model_codec.h). These types occur in
+// no other list of the Model.
+template<typename T> struct IsCanonicalSetMember : std::false_type {};
+#define AOWIS_MODEL_CANONICAL_SET_MEMBER(type) \
+    template<> struct IsCanonicalSetMember<type> : std::true_type {};
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicPipeMaterial)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicPatternTime)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicCurveTankVolume)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicCurvePumpHead)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicCurvePumpEfficiency)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicCurveValveHeadloss)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicCurveValveCharacteristic)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicCurveGeneric)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicNodeReservoir)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicNodeJunction)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicNodeTank)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicDemandPoint)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicLinkPipe)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicLinkPump)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicLinkValve)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicControlSimple)
+AOWIS_MODEL_CANONICAL_SET_MEMBER(HydraulicControlRule)
+#undef AOWIS_MODEL_CANONICAL_SET_MEMBER
+
+template<typename T> bool canonicallyOrdered(const QList<T> &list)
+{
+    for (qsizetype index = 1; index < list.size(); ++index)
+        if (canonicalUuidLess(list.at(index).uuid, list.at(index - 1).uuid))
+            return false;
+    return true;
+}
+
 template<typename T> void writeValue(QDataStream &stream, const T &value)
 {
     if constexpr (IsOptional<T>::value)
@@ -203,6 +239,26 @@ template<typename T> void writeValue(QDataStream &stream, const T &value)
     else if constexpr (IsQList<T>::value)
     {
         stream << static_cast<quint32>(value.size());
+        if constexpr (IsCanonicalSetMember<typename IsQList<T>::Value>::value)
+        {
+            // A set: canonical bytes never depend on the in-memory order.
+            // Already sorted lists (anything decoded or loaded from DVMDB)
+            // are written directly; otherwise through a sorted index.
+            if (!canonicallyOrdered(value))
+            {
+                std::vector<const typename IsQList<T>::Value *> ordered;
+                ordered.reserve(static_cast<std::size_t>(value.size()));
+                for (const typename IsQList<T>::Value &item : value)
+                    ordered.push_back(&item);
+                std::stable_sort(ordered.begin(), ordered.end(),
+                                 [](const typename IsQList<T>::Value *first,
+                                    const typename IsQList<T>::Value *second)
+                                 { return canonicalUuidLess(first->uuid, second->uuid); });
+                for (const typename IsQList<T>::Value *item : ordered)
+                    writeValue(stream, *item);
+                return;
+            }
+        }
         for (const typename IsQList<T>::Value &item : value)
             writeValue(stream, item);
     }
@@ -268,6 +324,10 @@ template<typename T> void readValue(QDataStream &stream, T &value)
             if (stream.status() == QDataStream::Ok)
                 result.append(std::move(item));
         }
+        // A set in any other than the canonical order is not canonical data.
+        if constexpr (IsCanonicalSetMember<typename IsQList<T>::Value>::value)
+            if (stream.status() == QDataStream::Ok && !canonicallyOrdered(result))
+                stream.setStatus(QDataStream::ReadCorruptData);
         if (stream.status() == QDataStream::Ok)
             value = std::move(result);
     }
@@ -333,7 +393,7 @@ template<typename T> std::optional<T> decodeTyped(const QByteArray &bytes,
     readStruct(stream, value);
     if (stream.status() != QDataStream::Ok || !stream.atEnd())
     {
-        if (error) *error = QStringLiteral("Truncated, corrupted or extended model data, or a non-finite number or undeclared enumerator");
+        if (error) *error = QStringLiteral("Truncated, corrupted or extended model data, a non-finite number, an undeclared enumerator or an entity collection not in ascending UUID order");
         return std::nullopt;
     }
     return value;
@@ -3446,6 +3506,49 @@ std::optional<ModelFieldMerge> mergeModelFields(const QUuid &object_uuid,
     if (kind == QStringLiteral("hydraulic.network_root"))
         return mergeNetworkRootFields(object_uuid, base, left, right, field_choices);
     return std::nullopt;
+}
+
+bool canonicalUuidLess(const QUuid &first, const QUuid &second)
+{
+    // QUuid stores the RFC 4122 fields in host order; comparing them in
+    // field order equals comparing the 16 big-endian bytes.
+    if (first.data1 != second.data1) return first.data1 < second.data1;
+    if (first.data2 != second.data2) return first.data2 < second.data2;
+    if (first.data3 != second.data3) return first.data3 < second.data3;
+    for (int index = 0; index < 8; ++index)
+        if (first.data4[index] != second.data4[index])
+            return first.data4[index] < second.data4[index];
+    return false;
+}
+
+namespace
+{
+template<typename T> void sortCollection(QList<T> &list)
+{
+    std::stable_sort(list.begin(), list.end(), [](const T &first, const T &second)
+                     { return canonicalUuidLess(first.uuid, second.uuid); });
+}
+} // namespace
+
+void sortHydraulicDistributionCollections(NetworkHydraulicDistribution &network)
+{
+    sortCollection(network.pipe_materials);
+    sortCollection(network.patterns_time);
+    sortCollection(network.curves_tank_volume);
+    sortCollection(network.curves_pump_head);
+    sortCollection(network.curves_pump_efficiency);
+    sortCollection(network.curves_valve_headloss);
+    sortCollection(network.curves_valve_characteristic);
+    sortCollection(network.curves_generic);
+    sortCollection(network.nodes_reservoirs);
+    sortCollection(network.nodes_junctions);
+    sortCollection(network.nodes_tanks);
+    sortCollection(network.demand_points);
+    sortCollection(network.links_pipes);
+    sortCollection(network.links_pumps);
+    sortCollection(network.links_valves);
+    sortCollection(network.controls_simple);
+    sortCollection(network.controls_rules);
 }
 
 } // namespace aowis::model

@@ -28,6 +28,27 @@ Configure-time `tools/check_model_codec.py` verifies fields and numeric rules.
 `docs/model_codec_fields.json` is the authoritative field manifest; the
 `model_enum_values.inc` table is generated for the current Model definitions.
 
+## Entity collections are sets
+
+The 17 entity collections of `NetworkHydraulicDistribution` (`pipe_materials`
+… `controls_rules`) are **sets keyed by UUID**. The position of an entity in
+its collection carries no model meaning; everything order-dependent lives
+inside an entity (pattern multipliers, curve points, rule premises and
+actions, demand lists). An editor may keep any in-memory order.
+
+The canonical encoding writes each collection in ascending UUID order:
+`canonicalUuidLess()` compares the 16 RFC 4122 bytes as unsigned bytes, most
+significant first (creation-time order for UUIDv7). Encoding sorts an
+unsorted collection itself; decoding rejects a collection in any other
+order. Two networks holding the same entities therefore have identical
+canonical bytes and digests, and a merge never has to reconcile an order.
+`sortHydraulicDistributionCollections()` puts an in-memory network into the
+canonical order. Lists *inside* an entity keep their order.
+
+Where a simulator needs an order (for example EPANET resolves simple
+controls acting on the same link at the same time by input order), an
+exporter should write the canonical order so that the result is reproducible.
+
 ## Project units
 
 `NetworkHydraulicDistribution::presentation_units` (`NetworkPresentationUnits`, empty by

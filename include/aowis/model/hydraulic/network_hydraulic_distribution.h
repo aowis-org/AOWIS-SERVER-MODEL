@@ -51,6 +51,12 @@ struct NetworkHydraulicDistribution
     // model is defined for this network.
     NetworkMultiSpecies multi_species;
 
+    // The 17 entity collections below are SETS keyed by UUID. Their in-memory
+    // order carries no model meaning (an editor may keep any order); the
+    // canonical encoding (ModelCodec) always writes them in ascending UUID
+    // order, see canonicalUuidLess(). Order-dependent meaning lives inside an
+    // entity (pattern multipliers, curve points, rule premises), never in
+    // the position of an entity within its collection.
     QList<HydraulicPipeMaterial> pipe_materials;
 
     QList<HydraulicPatternTime> patterns_time;
