@@ -99,6 +99,24 @@ int main()
     if (aowis::model::mergeModelFields(junction.uuid, QStringLiteral("not-a-kind"), bytes, bytes, bytes))
         return EXIT_FAILURE;
 
+    // Field diff: the changed fields, named like merge conflicts.
+    {
+        HydraulicNodeJunction renamed = junction;
+        renamed.id = QStringLiteral("J-renamed");
+        renamed.metadata.description = QStringLiteral("changed");
+        const QByteArray renamedBytes = aowis::model::ModelCodec<HydraulicNodeJunction>::encode(renamed);
+        const QString junctionKind = QStringLiteral("hydraulic.junction");
+        const std::optional<QStringList> changed =
+            aowis::model::changedModelFields(junction.uuid, junctionKind, bytes, renamedBytes);
+        const std::optional<QStringList> unchanged =
+            aowis::model::changedModelFields(junction.uuid, junctionKind, bytes, bytes);
+        if (!changed || changed->size() != 2 || !changed->contains(QStringLiteral("id")) ||
+            !changed->contains(QStringLiteral("metadata.description")) ||
+            !unchanged || !unchanged->isEmpty() ||
+            aowis::model::changedModelFields(junction.uuid, QStringLiteral("not-a-kind"), bytes, renamedBytes))
+            return EXIT_FAILURE;
+    }
+
     // Project units: optional root metadata that round-trips canonically and
     // is validated against the presentation-unit registry.
     NetworkHydraulicDistribution withUnits = network;
@@ -152,6 +170,15 @@ int main()
         const std::optional<aowis::model::ModelFieldMerge> combined = aowis::model::mergeModelFields(
             base.uuid, rootKind, hydraulicDistributionRootImage(base), hydraulicDistributionRootImage(ours), hydraulicDistributionRootImage(theirs));
         if (!combined || !combined->conflicting_fields.isEmpty() || combined->content.isEmpty())
+            return EXIT_FAILURE;
+        const std::optional<QStringList> oursChanged = aowis::model::changedModelFields(
+            base.uuid, rootKind, hydraulicDistributionRootImage(base), hydraulicDistributionRootImage(ours));
+        const std::optional<QStringList> theirsChanged = aowis::model::changedModelFields(
+            base.uuid, rootKind, hydraulicDistributionRootImage(base), hydraulicDistributionRootImage(theirs));
+        if (!oursChanged || *oursChanged != QStringList{QStringLiteral("title_line_1"),
+                QStringLiteral("presentation_units.units.volumetric_flow_rate")} ||
+            !theirsChanged || *theirsChanged != QStringList{QStringLiteral("options_hydraulic.accuracy"),
+                QStringLiteral("presentation_units.name"), QStringLiteral("presentation_units.units.pressure_head")})
             return EXIT_FAILURE;
         const std::optional<NetworkHydraulicDistribution> mergedRoot =
             aowis::model::decodeHydraulicDistributionRootImage(combined->content);

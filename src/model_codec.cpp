@@ -2438,6 +2438,20 @@ std::optional<WaterQualityWallReaction> ModelCodec<WaterQualityWallReaction>::de
     return decodeTyped<WaterQualityWallReaction>(bytes, QStringLiteral("WaterQualityWallReaction"), error);
 }
 
+namespace
+{
+// While changedModelFields() runs, the field merge records the name of every
+// field whose left value differs from the base (left = after, base = before).
+// One recorder per thread; the merge code itself is unchanged otherwise.
+thread_local QStringList *field_change_recorder = nullptr;
+
+void recordChangedField(const QString &name)
+{
+    if (field_change_recorder != nullptr && !field_change_recorder->contains(name))
+        field_change_recorder->append(name);
+}
+} // namespace
+
 // Field-wise merge comparison uses the same canonical QDataStream serialization
 // primitives as ModelCodec. Never compare floats with approximate equality or
 // rely on operator== for nested Model structs; compare encoded field bytes.
@@ -2527,6 +2541,8 @@ void chooseMergeField(const T &base, const T &left, const T &right, T &merged,
         const QByteArray baseline = encodedMergeField(base.*member);
         const QByteArray left_bytes = encodedMergeField(left.*member);
         const QByteArray right_bytes = encodedMergeField(right.*member);
+        if (left_bytes != baseline)
+            recordChangedField(QString::fromLatin1(name));
         if (baseline.isEmpty() || left_bytes.isEmpty() || right_bytes.isEmpty())
             conflicts.append(QString::fromLatin1(name));
         else if (left_bytes == right_bytes || right_bytes == baseline)
@@ -2600,6 +2616,8 @@ template<> std::optional<ModelFieldMerge> mergeFieldsForType<MapAnnotation>(
     const QByteArray rightPlacement =
         encodedMergeField(right->position_wgs84) + encodedMergeField(right->anchor);
     const QString placement = QStringLiteral("placement");
+    if (leftPlacement != baselinePlacement)
+        recordChangedField(placement);
     const bool rightWinsPlacement = [&]() {
         if (leftPlacement == rightPlacement || rightPlacement == baselinePlacement)
             return false;
@@ -3301,6 +3319,29 @@ void mergePresentationUnits(const NetworkHydraulicDistribution &base, const Netw
     const QByteArray ours_bytes = encodedMergeField(ours);
     const QByteArray theirs_bytes = encodedMergeField(theirs);
     const QString whole = QStringLiteral("presentation_units");
+    if (field_change_recorder != nullptr && ours_bytes != ancestor_bytes)
+    {
+        // Name changes the way a merge would report them: the whole set when
+        // it was added or removed, otherwise each changed part.
+        if (!ancestor || !ours)
+            recordChangedField(whole);
+        else
+        {
+            if (encodedMergeField(ancestor->name) != encodedMergeField(ours->name))
+                recordChangedField(QStringLiteral("presentation_units.name"));
+            if (encodedMergeField(ancestor->derived_from_profile) !=
+                encodedMergeField(ours->derived_from_profile))
+                recordChangedField(QStringLiteral("presentation_units.derived_from_profile"));
+            const QMap<QString, QString> before_units = presentationUnitMap(ancestor);
+            const QMap<QString, QString> after_units = presentationUnitMap(ours);
+            QMap<QString, bool> quantities;
+            for (const QString &quantity : before_units.keys()) quantities.insert(quantity, true);
+            for (const QString &quantity : after_units.keys()) quantities.insert(quantity, true);
+            for (QMap<QString, bool>::const_iterator it = quantities.cbegin(); it != quantities.cend(); ++it)
+                if (presentationUnitFor(before_units, it.key()) != presentationUnitFor(after_units, it.key()))
+                    recordChangedField(QStringLiteral("presentation_units.units.") + it.key());
+        }
+    }
     if (ancestor_bytes.isEmpty() || ours_bytes.isEmpty() || theirs_bytes.isEmpty())
     {
         conflicts.append(whole);
@@ -3506,6 +3547,23 @@ std::optional<ModelFieldMerge> mergeModelFields(const QUuid &object_uuid,
     if (kind == QStringLiteral("hydraulic.network_root"))
         return mergeNetworkRootFields(object_uuid, base, left, right, field_choices);
     return std::nullopt;
+}
+
+std::optional<QStringList> changedModelFields(const QUuid &object_uuid, const QString &kind,
+    const QByteArray &before, const QByteArray &after)
+{
+    // A field merge of (base = before, left = after, right = before) never
+    // conflicts and visits every field; the recorder collects the fields
+    // where `after` differs. Same names as mergeModelFields() conflicts.
+    QStringList changed;
+    QStringList *const previous = field_change_recorder;
+    field_change_recorder = &changed;
+    const std::optional<ModelFieldMerge> merged =
+        mergeModelFields(object_uuid, kind, before, after, before, {});
+    field_change_recorder = previous;
+    if (!merged)
+        return std::nullopt;
+    return changed;
 }
 
 bool canonicalUuidLess(const QUuid &first, const QUuid &second)

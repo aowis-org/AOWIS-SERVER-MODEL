@@ -31,5 +31,15 @@ std::optional<ModelFieldMerge> mergeModelFields(const QUuid &object_uuid,
     const QString &kind, const QByteArray &base, const QByteArray &left,
     const QByteArray &right, const QMap<QString, bool> &field_choices = {});
 
+// The fields of `after` that differ from `before` (two canonical images of the
+// same object of `kind`), in field order and named exactly as
+// mergeModelFields() names conflicting fields and accepts field choices:
+// "diameter_mm", "metadata.description", "placement",
+// "options_hydraulic.headloss_formula", "presentation_units.units.<quantity>".
+// A nested list is one field. nullopt for an unknown kind or an invalid or
+// noncanonical image. A three-way diff is two calls: base->target, base->source.
+std::optional<QStringList> changedModelFields(const QUuid &object_uuid, const QString &kind,
+    const QByteArray &before, const QByteArray &after);
+
 } // namespace aowis::model
 #endif // AOWIS_MODEL_SERIALIZATION_MODEL_FIELD_MERGE_H
